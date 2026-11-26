@@ -14,8 +14,9 @@ inspected without building an app.
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 
-from ...playback import PlaybackController, SeekOutcome
+from ...playback import PlaybackController, SeekOutcome, StateMismatch
 from ...queue import QueueManager
 from ..dependencies import (
     check_operator,
@@ -23,39 +24,70 @@ from ..dependencies import (
     get_playback_controller,
     get_queue_manager,
 )
-from ..models import EndTurnRequest, PitchRequest, SeekRequest
+from ..models import EndTurnRequest, PitchRequest, PlaybackIntentRequest, SeekRequest
 
 router = APIRouter()
 
 
+def _state_mismatch_response(e: StateMismatch) -> JSONResponse:
+    """
+    409 for a play/pause meant for a state playback has since left.
+
+    Carries the actual state so the page can redraw its button: the frontend
+    treats this as "your view was out of date", not as an error to show.
+    """
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": f"Playback is {e.actual.value}, not {e.expected.value}",
+            "state": e.actual.value,
+        },
+    )
+
+
 @router.post("/api/playback/play")
 def play(
+    request_data: Optional[PlaybackIntentRequest] = None,
     playback: PlaybackController = Depends(get_playback_controller),
     is_operator: bool = Depends(check_operator),
 ):
-    """Start/resume playback (operator only)."""
+    """
+    Start/resume playback (operator only).
+
+    With expected_state, only acts if playback is still in that state, so a
+    tap on an out-of-date page can't start a song someone else stopped.
+    """
     if not is_operator:
         raise HTTPException(status_code=403, detail="Operator authentication required")
 
-    if playback.play():
+    expected = request_data.expected_state if request_data else None
+    try:
+        started = playback.play(expected_state=expected)
+    except StateMismatch as e:
+        return _state_mismatch_response(e)
+    if started:
         return {"status": "playing"}
-    else:
-        raise HTTPException(status_code=400, detail="Failed to start playback")
+    raise HTTPException(status_code=400, detail="Failed to start playback")
 
 
 @router.post("/api/playback/pause")
 def pause(
+    request_data: Optional[PlaybackIntentRequest] = None,
     playback: PlaybackController = Depends(get_playback_controller),
     is_operator: bool = Depends(check_operator),
 ):
-    """Pause playback (operator only)."""
+    """Pause playback (operator only). expected_state works as for play."""
     if not is_operator:
         raise HTTPException(status_code=403, detail="Operator authentication required")
 
-    if playback.pause():
+    expected = request_data.expected_state if request_data else None
+    try:
+        paused = playback.pause(expected_state=expected)
+    except StateMismatch as e:
+        return _state_mismatch_response(e)
+    if paused:
         return {"status": "paused"}
-    else:
-        raise HTTPException(status_code=400, detail="Failed to pause")
+    raise HTTPException(status_code=400, detail="Failed to pause")
 
 
 @router.post("/api/playback/stop")
