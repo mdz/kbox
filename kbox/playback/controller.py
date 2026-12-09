@@ -70,6 +70,23 @@ class _StateSnapshot:
     current_song_id: Optional[int]
 
 
+class StateMismatch(Exception):
+    """
+    A play or pause was meant for a state playback is no longer in.
+
+    The phone sends the state its Play/Pause button showed. If another
+    operator paused, stopped or started playback since that page was drawn,
+    acting on the tap would do something nobody chose (a "resume" that
+    restarts a stopped song from 0:00), so the request changes nothing and
+    the caller is told what the state really is.
+    """
+
+    def __init__(self, expected: "PlaybackState", actual: "PlaybackState"):
+        super().__init__(f"expected {expected.value}, but playback is {actual.value}")
+        self.expected = expected
+        self.actual = actual
+
+
 class SeekOutcome(Enum):
     """How a seek (or a restart, which is a seek to zero) ended."""
 
@@ -593,15 +610,33 @@ class PlaybackController:
         self.streaming_controller.stop_playback()
         self._complete_current_song(final_position=final_position)
 
-    def play(self) -> bool:
+    def play(self, expected_state: Optional[PlaybackState] = None) -> bool:
         """
         Start or resume playback.
+
+        Args:
+            expected_state: The state the caller believed playback was in.
+                When given and it differs from the actual state, nothing
+                happens and StateMismatch is raised. The check and the
+                action share the lock, so nothing can change in between.
 
         Returns:
             True if playback started, False otherwise
         """
         with self._locked():
+            self._check_expected_state(expected_state)
             return self._play_locked()
+
+    def _check_expected_state(self, expected_state: Optional[PlaybackState]) -> None:
+        """Raise StateMismatch if the caller acted on a state that has since changed."""
+        self._require_locked()
+        if expected_state is not None and self.state != expected_state:
+            self.logger.info(
+                "Ignoring request meant for %s: playback is %s",
+                expected_state.value,
+                self.state.value,
+            )
+            raise StateMismatch(expected_state, self.state)
 
     def _play_locked(self) -> bool:
         """The body of play(). Assumes lock is already held."""
@@ -812,14 +847,18 @@ class PlaybackController:
             self._handle_error(song.id, str(e))
             return False
 
-    def pause(self) -> bool:
+    def pause(self, expected_state: Optional[PlaybackState] = None) -> bool:
         """
         Pause playback.
+
+        Args:
+            expected_state: As for play().
 
         Returns:
             True if paused, False otherwise
         """
         with self._locked():
+            self._check_expected_state(expected_state)
             if self.state != PlaybackState.PLAYING:
                 self.logger.debug("Not playing, cannot pause")
                 return False

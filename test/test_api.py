@@ -29,6 +29,7 @@ from kbox.playback import (
     PlaybackStatus,
     SeekOutcome,
     SeekResult,
+    StateMismatch,
     UpcomingItem,
 )
 from kbox.queue import MoveOutcome, MoveResult, QueueManager
@@ -753,6 +754,77 @@ class TestPlaybackEndpoints:
         # Will fail with 400 because no songs in queue, but not 403
         response = client.post("/api/playback/play")
         assert response.status_code == 400  # No songs to play
+
+    def test_play_passes_expected_state(self, client, app_components):
+        """POST /api/playback/play - expected_state reaches the controller."""
+        set_operator(client)
+        playback = app_components["playback"]
+        playback.play.return_value = True
+
+        response = client.post("/api/playback/play", json={"expected_state": "paused"})
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "playing"}
+        playback.play.assert_called_once_with(expected_state=PlaybackState.PAUSED)
+
+    def test_play_mismatch_is_409_with_actual_state(self, client, app_components):
+        """POST /api/playback/play - a stale resume gets 409 and the real state."""
+        set_operator(client)
+        playback = app_components["playback"]
+        playback.play.side_effect = StateMismatch(PlaybackState.PAUSED, PlaybackState.STOPPED)
+
+        response = client.post("/api/playback/play", json={"expected_state": "paused"})
+
+        assert response.status_code == 409
+        assert response.json()["state"] == "stopped"
+
+    def test_play_without_body_keeps_old_behaviour(self, client, app_components):
+        """POST /api/playback/play - an old client sending no body expects nothing."""
+        set_operator(client)
+        playback = app_components["playback"]
+        playback.play.return_value = True
+
+        response = client.post("/api/playback/play")
+
+        assert response.status_code == 200
+        playback.play.assert_called_once_with(expected_state=None)
+
+    def test_play_rejects_unknown_expected_state(self, client):
+        """POST /api/playback/play - an expected_state that isn't a state is a 422."""
+        set_operator(client)
+        response = client.post("/api/playback/play", json={"expected_state": "dancing"})
+        assert response.status_code == 422
+
+    def test_pause_passes_expected_state(self, client, app_components):
+        """POST /api/playback/pause - expected_state reaches the controller."""
+        set_operator(client)
+        playback = app_components["playback"]
+
+        response = client.post("/api/playback/pause", json={"expected_state": "playing"})
+
+        assert response.status_code == 200
+        playback.pause.assert_called_once_with(expected_state=PlaybackState.PLAYING)
+
+    def test_pause_mismatch_is_409_with_actual_state(self, client, app_components):
+        """POST /api/playback/pause - pausing what isn't playing gets 409, not 400."""
+        set_operator(client)
+        playback = app_components["playback"]
+        playback.pause.side_effect = StateMismatch(PlaybackState.PLAYING, PlaybackState.IDLE)
+
+        response = client.post("/api/playback/pause", json={"expected_state": "playing"})
+
+        assert response.status_code == 409
+        assert response.json()["state"] == "idle"
+
+    def test_pause_without_body_keeps_old_behaviour(self, client, app_components):
+        """POST /api/playback/pause - an old client sending no body expects nothing."""
+        set_operator(client)
+        playback = app_components["playback"]
+
+        response = client.post("/api/playback/pause")
+
+        assert response.status_code == 200
+        playback.pause.assert_called_once_with(expected_state=None)
 
     def test_skip_as_operator(self, client):
         """POST /api/playback/skip - operator can skip."""

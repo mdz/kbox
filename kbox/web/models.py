@@ -9,6 +9,8 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from ..playback import PlaybackState
+
 
 class AddSongRequest(BaseModel):
     user_id: str  # UUID for identity
@@ -66,6 +68,16 @@ class OperatorAuthRequest(BaseModel):
 class ConfigUpdateRequest(BaseModel):
     key: str
     value: str
+
+
+class PlaybackIntentRequest(BaseModel):
+    """
+    The state the operator's Play/Pause button showed when it was tapped.
+
+    Optional: a request with no body acts on whatever the state is.
+    """
+
+    expected_state: Optional[PlaybackState] = None
 
 
 class SeekRequest(BaseModel):

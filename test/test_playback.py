@@ -16,6 +16,7 @@ from kbox.playback import (
     PlaybackController,
     PlaybackState,
     SeekOutcome,
+    StateMismatch,
     song_tuning,
     upcoming_songs,
 )
@@ -198,6 +199,89 @@ def test_resume(playback_controller, mock_streaming_controller):
     assert result is True
     assert playback_controller.state == PlaybackState.PLAYING
     mock_streaming_controller.resume.assert_called_once()
+
+
+def test_resume_when_expected_paused(playback_controller, mock_streaming_controller):
+    """A play sent for a paused song resumes it while it is still paused."""
+    playback_controller.state = PlaybackState.PAUSED
+
+    assert playback_controller.play(expected_state=PlaybackState.PAUSED) is True
+
+    assert playback_controller.state == PlaybackState.PLAYING
+    mock_streaming_controller.resume.assert_called_once()
+
+
+@pytest.mark.parametrize("actual", [PlaybackState.STOPPED, PlaybackState.IDLE])
+def test_resume_does_not_start_a_stopped_song(
+    playback_controller, mock_queue_manager, mock_streaming_controller, actual
+):
+    """A play meant to resume can't start a song once playback was stopped."""
+    playback_controller.state = actual
+    playback_controller.current_song_id = 1
+    mock_queue_manager.get_item.return_value = create_mock_queue_item(
+        id=1, content_path="/path/to/video.mp4", content_status=QueueManager.STATUS_READY
+    )
+
+    with pytest.raises(StateMismatch) as exc_info:
+        playback_controller.play(expected_state=PlaybackState.PAUSED)
+
+    assert exc_info.value.actual == actual
+    assert exc_info.value.expected == PlaybackState.PAUSED
+    assert playback_controller.state == actual
+    mock_streaming_controller.load_file.assert_not_called()
+    mock_streaming_controller.resume.assert_not_called()
+
+
+def test_play_without_expected_state_starts_a_stopped_song(
+    playback_controller, mock_queue_manager, mock_streaming_controller
+):
+    """With no expected state, play starts from STOPPED as it always has."""
+    playback_controller.state = PlaybackState.STOPPED
+    playback_controller.current_song_id = 1
+    mock_queue_manager.get_item.return_value = create_mock_queue_item(
+        id=1, content_path="/path/to/video.mp4", content_status=QueueManager.STATUS_READY
+    )
+
+    assert playback_controller.play() is True
+
+    assert playback_controller.state == PlaybackState.PLAYING
+    mock_streaming_controller.load_file.assert_called_once_with("/path/to/video.mp4")
+
+
+def test_pause_when_expected_playing(playback_controller, mock_streaming_controller):
+    """A pause sent while playing pauses."""
+    playback_controller.state = PlaybackState.PLAYING
+
+    assert playback_controller.pause(expected_state=PlaybackState.PLAYING) is True
+
+    assert playback_controller.state == PlaybackState.PAUSED
+    mock_streaming_controller.pause.assert_called_once()
+
+
+@pytest.mark.parametrize("actual", [PlaybackState.PAUSED, PlaybackState.STOPPED])
+def test_pause_changes_nothing_when_not_playing(
+    playback_controller, mock_streaming_controller, actual
+):
+    """A pause meant for a playing song changes nothing once it isn't playing."""
+    playback_controller.state = actual
+
+    with pytest.raises(StateMismatch) as exc_info:
+        playback_controller.pause(expected_state=PlaybackState.PLAYING)
+
+    assert exc_info.value.actual == actual
+    assert playback_controller.state == actual
+    mock_streaming_controller.pause.assert_not_called()
+
+
+def test_mismatch_releases_the_lock(playback_controller):
+    """A refused request must not leave the playback lock held."""
+    playback_controller.state = PlaybackState.STOPPED
+
+    with pytest.raises(StateMismatch):
+        playback_controller.pause(expected_state=PlaybackState.PLAYING)
+
+    assert playback_controller.lock.acquire(blocking=False)
+    playback_controller.lock.release()
 
 
 def test_skip(playback_controller, mock_queue_manager, mock_streaming_controller):
