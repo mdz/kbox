@@ -84,7 +84,7 @@ run, push and let CI run.
 
 | When | What runs | Where it's configured |
 | --- | --- | --- |
-| Every commit | `ruff check --fix`, `ruff format`, `mypy kbox`, plus whitespace/YAML/JSON/TOML/merge-conflict/private-key hygiene, and `no-commit-to-branch` for `main` | `.pre-commit-config.yaml` |
+| Every commit (via [prek](https://github.com/j178/prek)) | `ruff check --fix`, `ruff format`, `mypy kbox`, plus whitespace/YAML/JSON/TOML/merge-conflict/private-key hygiene, and `no-commit-to-branch` for `main` | `.pre-commit-config.yaml` |
 | Every push | whatever carries `stages: [pre-push]` | `.pre-commit-config.yaml` |
 | Every PR | `ruff check .`, `ruff format --check .`, `mypy kbox`, **pytest inside the Docker image**, and Playwright e2e | `.github/workflows/ci.yml` |
 
@@ -130,7 +130,7 @@ than running it by hand, so it applies next time too.
 
 ```bash
 uv sync --group dev          # install deps (incl. dev tools)
-pre-commit install           # wire up the hooks (see "Don't Run the Checks Manually")
+uv run prek install          # wire up the hooks (see "Don't Run the Checks Manually")
 uv run python -m kbox.main   # run the app (http://localhost:8000)
 ```
 

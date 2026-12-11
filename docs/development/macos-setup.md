@@ -166,10 +166,12 @@ uv run pytest                   # should be fully green once step 4 is done
 
 `.pre-commit-config.yaml` has a `pytest` hook at `stages: [pre-push]`, and
 sets `default_install_hook_types: [pre-commit, pre-push]`, so both hook
-types get wired by:
+types get wired by [prek](https://github.com/j178/prek) (a drop-in,
+faster replacement for pre-commit that reads the same config, installed as
+a dev dependency):
 
 ```bash
-pre-commit install
+uv run prek install
 ```
 
 That hook was previously left uninstalled because a full local `uv run
