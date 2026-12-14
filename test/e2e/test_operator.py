@@ -17,6 +17,8 @@ boundary: these tests confirm the control plane wiring; actual audio/video
 output is not tested here (GStreamer/IFrame boundary, per project policy).
 """
 
+import json
+
 import pytest
 from playwright.sync_api import expect
 
@@ -100,3 +102,62 @@ def test_play_pause_button_calls_play_when_idle(mobile_page, live_app, init_user
         mobile_page.locator("#play-pause-toggle").click()
     # Endpoint was reached (mock play() returns False → 400, but the call was made)
     assert resp_info.value.status in (200, 400)
+
+
+def test_stale_resume_refreshes_without_an_alert(mobile_page, live_app, init_user, operator_unlock):
+    """A Play tapped on a page showing "paused" says so, and a 409 is not an error.
+
+    The mock controller never plays, so the browser is the seam: /api/status
+    is stubbed to report a paused song, and /api/playback/play answers as the
+    real server does when someone else stopped playback meanwhile. Whether
+    the server refuses is covered in test_api.py and test_playback.py.
+    """
+    _unlock_and_reveal_buttons(mobile_page, init_user, operator_unlock)
+
+    song = {
+        "id": 7,
+        "user_id": "someone-else",
+        "user_name": "Someone",
+        "video_id": "youtube:test123",
+        "title": "Test Song",
+        "duration_seconds": 180,
+        "pitch_semitones": 0,
+    }
+    playback = {"state": "paused", "current_song": song, "position_seconds": 30}
+
+    def stub_status(route):
+        response = route.fetch()
+        data = response.json()
+        data["playback"] = playback
+        route.fulfill(response=response, json=data)
+
+    sent = []
+
+    def stub_play(route):
+        sent.append(json.loads(route.request.post_data))
+        # Stopped by another operator before this tap arrived
+        playback["state"] = "stopped"
+        route.fulfill(
+            status=409,
+            content_type="application/json",
+            body=json.dumps({"detail": "Playback is stopped, not paused", "state": "stopped"}),
+        )
+
+    dialogs = []
+    mobile_page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    mobile_page.route("**/api/status", stub_status)
+    mobile_page.route("**/api/playback/play", stub_play)
+    expect(mobile_page.locator("#now-playing-content")).to_contain_text("Test Song")
+
+    with mobile_page.expect_response(
+        lambda r: "/api/playback/play" in r.url and r.request.method == "POST"
+    ) as resp_info:
+        mobile_page.locator("#play-pause-toggle").click()
+
+    assert resp_info.value.status == 409
+    assert sent == [{"expected_state": "paused"}]
+    expect(mobile_page.locator("#play-pause-toggle")).to_have_text("▶ Play")
+    # The next status poll is drawn from the real state, with no alert raised
+    with mobile_page.expect_response("**/api/status"):
+        pass
+    assert dialogs == []

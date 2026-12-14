@@ -64,8 +64,21 @@ export async function togglePlayPause() {
             showBufferingIndicator(true);
         }
 
-        const response = await fetch(`/api/playback/${action}`, {method: 'POST'});
-        if (!response.ok) {
+        // Tell the server what the button showed, so it does nothing if
+        // that's out of date (someone else paused or stopped meanwhile).
+        const request = {method: 'POST'};
+        if (currentState) {
+            request.headers = {'Content-Type': 'application/json'};
+            request.body = JSON.stringify({expected_state: currentState});
+        }
+        const response = await fetch(`/api/playback/${action}`, request);
+        if (response.status === 409) {
+            // The page was behind, not broken: show the real state and let
+            // the operator decide again, without an error alert.
+            if (isStartingFresh) showBufferingIndicator(false);
+            updatePlayPauseButton((await response.json()).state);
+            loadQueue();
+        } else if (!response.ok) {
             if (isStartingFresh) showBufferingIndicator(false);
             alert('Error: ' + (await response.json()).detail);
         } else {
@@ -99,8 +112,9 @@ export async function stopPlayback() {
         if (!response.ok) {
             alert('Error: ' + (await response.json()).detail);
         } else {
-            // Update UI
-            updatePlayPauseButton('idle');
+            // Update UI. An operator stop leaves the state STOPPED, and the
+            // next Play sends what this shows, so it has to match.
+            updatePlayPauseButton('stopped');
             loadQueue();
         }
     } catch (e) {
