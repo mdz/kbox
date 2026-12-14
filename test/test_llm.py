@@ -5,11 +5,12 @@ Covers configuration checks, completion kwarg passthrough,
 and litellm API key routing for different providers.
 """
 
+import json
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from kbox.llm import LLMClient
+from kbox.llm import LLMClient, repair_json, strip_code_fence
 
 
 @pytest.fixture
@@ -284,3 +285,24 @@ class TestCompletionLitellmRouting:
             assert call_kwargs["temperature"] == 0.3
             assert call_kwargs["max_tokens"] == 150
             assert call_kwargs["api_base"] == "https://custom.api.com"
+
+
+def test_repair_json_straightens_curly_delimiters_only():
+    """Curly quotes standing in for JSON delimiters are fixed; ones inside values stay."""
+    reply = '{“artist”: "Journey”, "song_name": "Say “Hi”"}'
+    assert json.loads(repair_json(reply)) == {
+        "artist": "Journey",
+        "song_name": "Say “Hi”",
+    }
+
+
+def test_repair_json_drops_trailing_commas():
+    assert json.loads(repair_json('{"songs": [{"a": 1,}, {"a": 2},],}')) == {
+        "songs": [{"a": 1}, {"a": 2}]
+    }
+
+
+def test_strip_code_fence():
+    assert strip_code_fence('```json\n{"a": 1}\n```') == '{"a": 1}'
+    assert strip_code_fence('```\n{"a": 1}\n```') == '{"a": 1}'
+    assert strip_code_fence('  {"a": 1}  ') == '{"a": 1}'
