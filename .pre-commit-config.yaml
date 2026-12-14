@@ -1,4 +1,4 @@
-# `pre-commit install` wires up both hook types. Without pre-push listed here
+# `prek install` wires up both hook types. Without pre-push listed here
 # it installs only the commit hook, and anything with `stages: [pre-push]`
 # below never runs -- which is how the pytest hook sat dormant.
 default_install_hook_types: [pre-commit, pre-push]

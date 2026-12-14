@@ -27,7 +27,7 @@ dev = [
     "httpx>=0.27",
     "ruff>=0.8",
     "mypy>=1.13",
-    "pre-commit>=4.0",
+    "prek>=0.2",
     # Lets the GStreamer tests (and the app itself) run on a macOS dev
     # machine. macOS only: Linux and the Docker image get GObject
     # introspection from the system python3-gi package instead.
