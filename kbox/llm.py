@@ -80,7 +80,12 @@ class LLMClient:
         try:
             return self._schema_support_fn(model)
         except Exception as e:
-            self.logger.debug("Could not tell whether %s supports response_schema: %s", model, e)
+            self.logger.warning(
+                "Could not tell whether %s supports response_schema (%s); "
+                "requesting without a JSON schema",
+                model,
+                e,
+            )
             return False
 
     def completion(
