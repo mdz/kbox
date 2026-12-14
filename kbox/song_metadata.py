@@ -9,11 +9,33 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+
+from .llm import repair_json, strip_code_fence
 
 if TYPE_CHECKING:
     from .database import Database
     from .llm import LLMClient
+
+# Structured-output schema, for models that support it (see
+# LLMClient.supports_response_schema). Strict mode needs every property
+# listed as required and no others allowed.
+METADATA_RESPONSE_FORMAT: Dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "song_metadata",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "artist": {"type": "string"},
+                "song_name": {"type": "string"},
+            },
+            "required": ["artist", "song_name"],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 class SongMetadataExtractor:
@@ -124,10 +146,21 @@ class SongMetadataExtractor:
         # is_configured() ensures _llm_client is set before we get here
         assert self._llm_client is not None
 
+        extra: Dict[str, Any] = {}
+        if self._llm_client.supports_response_schema():
+            # Have the provider hold the reply to the schema, so it cannot come
+            # back with a stray curly quote or trailing comma. Models without
+            # it rely on the prompt and the tolerant parser below.
+            extra["response_format"] = METADATA_RESPONSE_FORMAT
+
+        # No retry on an unusable reply: at temperature 0 the same prompt
+        # tends to get the same reply, and a failure is never cached (see
+        # extract()), so the next download of this video asks again.
         response = self._llm_client.completion(
             messages=messages,
             temperature=0.0,  # Deterministic for extraction
             max_tokens=256,
+            **extra,
         )
         content = response.choices[0].message.content
 
@@ -182,25 +215,35 @@ class SongMetadataExtractor:
         return "".join(parts)
 
     def _parse_llm_response(self, content: str) -> Tuple[Optional[str], Optional[str]]:
-        """Parse the LLM response to extract artist and song name."""
-        content = content.strip()
+        """
+        Parse the LLM response to extract artist and song name.
 
-        # Handle markdown code blocks
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0].strip()
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0].strip()
+        A reply that is not valid JSON gets the repairs in
+        :func:`kbox.llm.repair_json` (curly quotes used as delimiters,
+        trailing commas) before it is given up on.
+        """
+        content = strip_code_fence(content)
 
         try:
             data = json.loads(content)
-            artist = data.get("artist")
-            song_name = data.get("song_name")
-
-            if artist and song_name:
-                return (str(artist).strip(), str(song_name).strip())
         except json.JSONDecodeError as e:
-            self.logger.warning("Failed to parse LLM response as JSON: %s", e)
+            try:
+                data = json.loads(repair_json(content))
+                self.logger.info("Repaired malformed JSON in LLM response (%s)", e)
+            except json.JSONDecodeError:
+                self.logger.warning(
+                    "Failed to parse LLM response as JSON: %s. Content: %s", e, content[:500]
+                )
+                return (None, None)
 
+        if not isinstance(data, dict):
+            self.logger.warning("LLM response was not a JSON object: %s", content[:500])
+            return (None, None)
+
+        artist = data.get("artist")
+        song_name = data.get("song_name")
+        if artist and song_name:
+            return (str(artist).strip(), str(song_name).strip())
         return (None, None)
 
     def _get_cached(self, video_id: str) -> Optional[Tuple[str, str]]:

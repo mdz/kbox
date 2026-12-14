@@ -12,6 +12,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from .llm import repair_json, strip_code_fence
+
 if TYPE_CHECKING:
     from .config_manager import ConfigManager
     from .history import HistoryManager
@@ -52,26 +54,8 @@ SUGGESTIONS_RESPONSE_FORMAT: Dict[str, Any] = {
     },
 }
 
-# A curly double quote standing where JSON needs a straight one: right after
-# an opening bracket, comma or colon, or right before a closing one, a comma
-# or a colon. Curly quotes inside a title ("Say “Hello”") are left alone.
-_CURLY_QUOTE_OPENING = re.compile(r"([\[{,:]\s*)[\u201c\u201d]")
-_CURLY_QUOTE_CLOSING = re.compile(r"[\u201c\u201d](\s*[,:}\]])")
-_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 # A flat {...} with no nested braces: one song entry.
 _FLAT_OBJECT = re.compile(r"\{[^{}]*\}")
-
-
-def _repair_json(content: str) -> str:
-    """
-    Fix the slips models make in otherwise good JSON.
-
-    Only used once strict parsing has already failed, so the patterns can be
-    loose: at worst they turn one unparseable string into another.
-    """
-    content = _CURLY_QUOTE_OPENING.sub(r'\1"', content)
-    content = _CURLY_QUOTE_CLOSING.sub(r'"\1', content)
-    return _TRAILING_COMMA.sub(r"\1", content)
 
 
 def _salvage_objects(content: str) -> List[Any]:
@@ -79,7 +63,7 @@ def _salvage_objects(content: str) -> List[Any]:
     salvaged = []
     for match in _FLAT_OBJECT.finditer(content):
         try:
-            salvaged.append(json.loads(_repair_json(match.group(0))))
+            salvaged.append(json.loads(repair_json(match.group(0))))
         except json.JSONDecodeError:
             continue
     return salvaged
@@ -373,27 +357,20 @@ class SuggestionEngine:
 
         Accepts the ``{"songs": [...]}`` object the prompt and schema ask for,
         or a bare array. A reply that is not valid JSON gets the repairs in
-        :func:`_repair_json`; if it still will not parse, whichever song
+        :func:`kbox.llm.repair_json`; if it still will not parse, whichever song
         objects in it do parse are kept rather than losing the whole list to
         one bad entry.
         """
         if not content:
             return []
 
-        # Try to extract JSON from the response
-        content = content.strip()
-
-        # Handle markdown code blocks
-        if "```json" in content:
-            content = content.split("```json")[1].split("```")[0].strip()
-        elif "```" in content:
-            content = content.split("```")[1].split("```")[0].strip()
+        content = strip_code_fence(content)
 
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:
             try:
-                data = json.loads(_repair_json(content))
+                data = json.loads(repair_json(content))
                 self.logger.info("Repaired malformed JSON in LLM response (%s)", e)
             except json.JSONDecodeError:
                 data = _salvage_objects(content)

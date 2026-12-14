@@ -8,7 +8,7 @@ Uses dependency injection for the LLM client.
 import json
 import os
 import tempfile
-from typing import Any
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -100,9 +100,34 @@ def make_error_completion(error_message: str = "API error"):
     return fake_completion
 
 
-def make_llm_client(config_manager: ConfigManager, completion_fn) -> LLMClient:
+def make_raw_completion(content: str, calls: Optional[List[Dict[str, Any]]] = None):
+    """Create a fake completion that returns ``content`` verbatim, recording each call."""
+
+    def fake_completion(**kwargs) -> Any:
+        if calls is not None:
+            calls.append(kwargs)
+        response = MagicMock()
+        response.choices = [MagicMock()]
+        response.choices[0].message.content = content
+        return response
+
+    return fake_completion
+
+
+# Modelled on the slips gpt-4o-mini made in real suggestion replies: good JSON but for one.
+CURLY_QUOTE_REPLY = '{"artist": "Journey”, "song_name": "Don’t Stop Believin’"}'
+TRAILING_COMMA_REPLY = '{"artist": "Journey", "song_name": "Don\'t Stop Believin\'",}'
+
+
+def make_llm_client(
+    config_manager: ConfigManager, completion_fn, supports_schema: bool = False
+) -> LLMClient:
     """Create an LLMClient with a fake completion function for testing."""
-    return LLMClient(config_manager, completion_fn=completion_fn)
+    return LLMClient(
+        config_manager,
+        completion_fn=completion_fn,
+        schema_support_fn=lambda model: supports_schema,
+    )
 
 
 # =============================================================================
@@ -393,6 +418,83 @@ def test_extract_markdown_wrapped_json(temp_db, config_manager):
     assert song_name == "Yesterday"
 
 
+def test_extract_failure_is_not_cached(temp_db, config_manager):
+    """An unusable reply is not cached, so a later extraction asks the LLM again."""
+    config_manager.set("llm_model", "gpt-4o-mini")
+    config_manager.set("llm_api_key", "test-key")
+
+    calls: List[Dict[str, Any]] = []
+    bad = SongMetadataExtractor(
+        temp_db, llm_client=make_llm_client(config_manager, make_raw_completion("nope", calls))
+    )
+    assert bad.extract("youtube:retry", "Some Title") == (None, None)
+    assert bad.extract("youtube:retry", "Some Title") == (None, None)
+    assert len(calls) == 2
+
+    good = SongMetadataExtractor(
+        temp_db,
+        llm_client=make_llm_client(config_manager, make_fake_completion("Journey", "Faithfully")),
+    )
+    assert good.extract("youtube:retry", "Some Title") == ("Journey", "Faithfully")
+
+
+@pytest.mark.parametrize(
+    "reply, song_name",
+    [
+        (CURLY_QUOTE_REPLY, "Don’t Stop Believin’"),
+        (TRAILING_COMMA_REPLY, "Don't Stop Believin'"),
+    ],
+    ids=["curly-quote", "trailing-comma"],
+)
+def test_extract_repairs_slightly_malformed_json(temp_db, config_manager, reply, song_name):
+    """A reply with one JSON slip still yields artist and song name, and is cached."""
+    config_manager.set("llm_model", "gpt-4o-mini")
+    config_manager.set("llm_api_key", "test-key")
+
+    calls: List[Dict[str, Any]] = []
+    llm_client = make_llm_client(config_manager, make_raw_completion(reply, calls))
+    extractor = SongMetadataExtractor(temp_db, llm_client=llm_client)
+
+    assert extractor.extract("youtube:slip", "Journey - Don't Stop Believin' (Karaoke)") == (
+        "Journey",
+        song_name,
+    )
+    assert extractor.extract("youtube:slip", "ignored") == ("Journey", song_name)
+    assert len(calls) == 1
+
+
+def test_requests_schema_when_model_supports_it(temp_db, config_manager):
+    """Models that honour a JSON schema are held to {artist, song_name}."""
+    config_manager.set("llm_model", "gpt-4o-mini")
+    config_manager.set("llm_api_key", "test-key")
+
+    calls: List[Dict[str, Any]] = []
+    reply = json.dumps({"artist": "Journey", "song_name": "Faithfully"})
+    llm_client = make_llm_client(
+        config_manager, make_raw_completion(reply, calls), supports_schema=True
+    )
+    extractor = SongMetadataExtractor(temp_db, llm_client=llm_client)
+    assert extractor.extract("youtube:schema", "Faithfully") == ("Journey", "Faithfully")
+
+    response_format = calls[0]["response_format"]
+    assert response_format["type"] == "json_schema"
+    schema = response_format["json_schema"]["schema"]
+    assert schema["required"] == ["artist", "song_name"]
+    assert schema["additionalProperties"] is False
+
+
+def test_no_response_format_when_model_lacks_schema_support(temp_db, config_manager):
+    """Models without schema support (e.g. a local Ollama model) get the plain request."""
+    config_manager.set("llm_model", "ollama/llama3")
+
+    calls: List[Dict[str, Any]] = []
+    reply = json.dumps({"artist": "Journey", "song_name": "Faithfully"})
+    llm_client = make_llm_client(config_manager, make_raw_completion(reply, calls))
+    extractor = SongMetadataExtractor(temp_db, llm_client=llm_client)
+    assert extractor.extract("youtube:noschema", "Faithfully") == ("Journey", "Faithfully")
+    assert "response_format" not in calls[0]
+
+
 # =============================================================================
 # Test _build_prompt()
 # =============================================================================
@@ -519,3 +621,24 @@ def test_parse_llm_response_strips_values(configured_extractor):
     artist, song_name = configured_extractor._parse_llm_response(content)
     assert artist == "Queen"
     assert song_name == "We Will Rock You"
+
+
+def test_parse_llm_response_curly_quote_delimiter(configured_extractor):
+    """A curly quote closing a string is straightened; ones inside a value are kept."""
+    assert configured_extractor._parse_llm_response(CURLY_QUOTE_REPLY) == (
+        "Journey",
+        "Don’t Stop Believin’",
+    )
+
+
+def test_parse_llm_response_trailing_comma(configured_extractor):
+    """A trailing comma before } is dropped."""
+    assert configured_extractor._parse_llm_response(TRAILING_COMMA_REPLY) == (
+        "Journey",
+        "Don't Stop Believin'",
+    )
+
+
+def test_parse_llm_response_not_an_object(configured_extractor):
+    """Valid JSON that is not an object yields nothing rather than raising."""
+    assert configured_extractor._parse_llm_response('["Journey", "Faithfully"]') == (None, None)

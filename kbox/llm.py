@@ -8,6 +8,7 @@ handling API key configuration and provider-specific setup.
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -19,6 +20,38 @@ CompletionFn = Callable[..., Any]
 # Answers "does this model honour a JSON schema in response_format?"
 # (litellm.supports_response_schema signature, reduced to the model name)
 SchemaSupportFn = Callable[[str], bool]
+
+
+# A curly double quote standing where JSON needs a straight one: right after
+# an opening bracket, comma or colon, or right before a closing one, a comma
+# or a colon. Curly quotes inside a value ("Say “Hello”") are left alone.
+_CURLY_QUOTE_OPENING = re.compile(r"([\[{,:]\s*)[\u201c\u201d]")
+_CURLY_QUOTE_CLOSING = re.compile(r"[\u201c\u201d](\s*[,:}\]])")
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def strip_code_fence(content: str) -> str:
+    """Return the JSON inside a markdown code block, or the stripped reply if none."""
+    content = content.strip()
+    if "```json" in content:
+        return content.split("```json")[1].split("```")[0].strip()
+    if "```" in content:
+        return content.split("```")[1].split("```")[0].strip()
+    return content
+
+
+def repair_json(content: str) -> str:
+    """
+    Fix the slips models make in otherwise good JSON.
+
+    Straightens curly quotes used as string delimiters and drops trailing
+    commas. Only meant for use once strict parsing has already failed, so the
+    patterns can be loose: at worst they turn one unparseable string into
+    another.
+    """
+    content = _CURLY_QUOTE_OPENING.sub(r'\1"', content)
+    content = _CURLY_QUOTE_CLOSING.sub(r'"\1', content)
+    return _TRAILING_COMMA.sub(r"\1", content)
 
 
 def _litellm_supports_response_schema(model: str) -> bool:
